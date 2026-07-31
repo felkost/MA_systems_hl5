@@ -5,6 +5,8 @@ Every tunable value lives here. Prompt text lives in `prompts.py`.
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -49,6 +51,21 @@ class Settings(BaseSettings):
     chunk_size: int = Field(default=500, ge=100, le=4000)
     chunk_overlap: int = Field(default=100, ge=0, le=1000)
 
+    reranker_model: str = "BAAI/bge-reranker-base"
+    # "auto" resolves to cuda when torch reports a device, cpu otherwise. The
+    # three spellings are a Literal rather than a str because a typo would
+    # otherwise reach torch as a device name, or degrade to the CPU unnoticed
+    # -- and on this machine that is the difference between free VRAM and a
+    # 1.1 GB model swapping in 0.9 GB of RAM.
+    reranker_device: Literal["auto", "cpu", "cuda"] = "auto"
+    # Candidates per ensemble arm, not in total: recall lost here cannot be
+    # recovered downstream, because the reranker only reorders what it was
+    # given.
+    retrieval_top_k: int = Field(default=20, ge=1, le=100)
+    rerank_top_n: int = Field(default=3, ge=1, le=20)
+    ensemble_bm25_weight: float = Field(default=0.4, ge=0.0, le=1.0)
+    model_cache_dir: str = ".cache/models"
+
     langsmith_tracing: bool = False
     langsmith_api_key: SecretStr | None = None
     langsmith_endpoint: str = "https://api.smith.langchain.com"
@@ -74,6 +91,27 @@ class Settings(BaseSettings):
             raise ValueError(
                 f"chunk_overlap ({self.chunk_overlap}) must be smaller than "
                 f"chunk_size ({self.chunk_size})"
+            )
+        return self
+
+    @model_validator(mode="after")
+    def _reranker_has_enough_candidates(self) -> Settings:
+        """Reject a funnel asked to keep more than it can ever retrieve.
+
+        Each arm of the ensemble returns `retrieval_top_k` documents and the
+        two overlap, so the fused pool holds between `retrieval_top_k` and
+        twice that. Above the upper bound the second stage cannot filter
+        anything on any query, which is a configuration error rather than a
+        preference -- the bound is deliberately the possible one, because
+        `rerank_top_n` between the two is a legitimate setting on a small
+        corpus.
+        """
+        pool = 2 * self.retrieval_top_k
+        if self.rerank_top_n > pool:
+            raise ValueError(
+                f"rerank_top_n ({self.rerank_top_n}) exceeds the largest "
+                f"possible candidate pool ({pool} = 2 x retrieval_top_k "
+                f"{self.retrieval_top_k})"
             )
         return self
 

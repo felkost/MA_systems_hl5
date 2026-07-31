@@ -8,7 +8,9 @@ ignore_missing_imports = true
 warn_unused_ignores = true
 disallow_untyped_defs = true
 disallow_incomplete_defs = true
-exclude = '^(\.venv|venv|output|example_output)/'
+# .cache holds downloaded models: gitignored, but mypy and flake8 walk the
+# tree regardless of .gitignore, so each needs telling separately.
+exclude = '^(\.venv|venv|\.cache|output|example_output)/'
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

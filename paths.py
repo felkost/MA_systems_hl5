@@ -1,10 +1,9 @@
 """Filesystem locations, anchored to the checkout rather than to the caller.
 
-`Settings` keeps its paths relative (`data`, `index`) so that no machine-
-specific string ever reaches `.env`; resolving them here is what makes
-`python ingest.py` write the same index whatever directory it is run from.
-The caches live inside the project for the same reason, and because they are
-large enough that the author wants them on one known drive.
+`Settings` keeps its paths relative (`data`, `index`, `.cache/models`) so that
+no machine-specific string ever reaches `.env`; resolving them here is what
+makes `python ingest.py` write the same index whatever directory it is run
+from, and the model cache land on the same drive as the checkout.
 """
 
 from __future__ import annotations
@@ -12,8 +11,6 @@ from __future__ import annotations
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parent
-CACHE_DIR = PROJECT_ROOT / ".cache"
-MODEL_CACHE_DIR = CACHE_DIR / "models"
 
 
 def resolve(path: str | Path) -> Path:

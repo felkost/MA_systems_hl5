@@ -12,3 +12,9 @@ exclude = '^(\.venv|venv|output|example_output)/'
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.coverage.run]
+# Measure the agent's own modules only. Folding the test suite into the
+# denominator would inflate the number: test bodies execute simply by being
+# collected, so they sit near 100% regardless of what they prove.
+omit = ["tests/*", ".venv/*"]

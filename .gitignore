@@ -8,6 +8,17 @@ venv/
 .coverage
 .idea/
 
+# Per-machine assistant permission grants. Machine-specific and rewritten on
+# every session; nothing here is part of the project.
+.claude/
+
+# Package and model caches kept inside the project so they land on drive F
+# and disappear with a single `rm -rf .cache`.
+.cache/
+
+# Neo4j bind-mount data (stage 8). Recreated by `docker compose up`.
+docker/
+
 # Local-only working areas, by explicit decision (see CLAUDE.md): the test
 # suite, working notes, and the lesson-3 reports this repository inherited.
 tests/

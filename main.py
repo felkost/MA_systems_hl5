@@ -12,6 +12,7 @@ import sys
 from typing import Any, cast
 from uuid import uuid4
 
+from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.messages import AIMessage, ToolMessage
 from langchain_core.runnables import RunnableConfig
 from langgraph.errors import GraphRecursionError
@@ -21,6 +22,7 @@ from pydantic import ValidationError
 
 from agent import create_research_agent
 from config import Settings, load_settings
+from telemetry import TelemetryHandler
 from tracing import configure_tracing
 
 MAX_ARGUMENT_LENGTH = 80
@@ -94,7 +96,11 @@ def format_tracing_notice(settings: Settings, enabled: bool) -> str:
     )
 
 
-def build_run_config(settings: Settings, thread_id: str) -> RunnableConfig:
+def build_run_config(
+    settings: Settings,
+    thread_id: str,
+    callbacks: list[BaseCallbackHandler] | None = None,
+) -> RunnableConfig:
     """Build the config every turn of one session shares.
 
     Parameters
@@ -105,6 +111,9 @@ def build_run_config(settings: Settings, thread_id: str) -> RunnableConfig:
         Identifier of the conversation. It must stay the same for the whole
         session. A new value for each question makes the agent lose its
         memory, even with a checkpointer attached.
+    callbacks : list of BaseCallbackHandler, optional
+        Handlers to attach to every run, such as `TelemetryHandler`. Omitted
+        by default so a config without telemetry does not carry an empty key.
 
     Returns
     -------
@@ -112,7 +121,7 @@ def build_run_config(settings: Settings, thread_id: str) -> RunnableConfig:
         Thread, recursion backstop, and the metadata LangSmith attaches to
         the run and to every tool span under it.
     """
-    return {
+    config: RunnableConfig = {
         "configurable": {"thread_id": thread_id},
         "recursion_limit": settings.recursion_limit,
         "run_name": "research_run",
@@ -122,6 +131,9 @@ def build_run_config(settings: Settings, thread_id: str) -> RunnableConfig:
             "max_tool_calls": settings.max_tool_calls,
         },
     }
+    if callbacks is not None:
+        config["callbacks"] = callbacks
+    return config
 
 
 def stream_answer(
@@ -193,7 +205,9 @@ def main() -> None:
         return
 
     print(format_tracing_notice(settings, tracing_enabled))
-    config = build_run_config(settings, str(uuid4()))
+    session_id = str(uuid4())
+    telemetry_handler = TelemetryHandler(settings, session_id)
+    config = build_run_config(settings, session_id, callbacks=[telemetry_handler])
 
     while True:
         try:

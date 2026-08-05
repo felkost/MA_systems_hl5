@@ -97,6 +97,24 @@ _TOOL_POLICY = """# Tool policy
 - Prefer primary sources: official documentation, papers, standards, original
   announcements."""
 
+_SOURCE_SELECTION = """# Source selection
+
+Two sources exist, and you choose between them for every sub-question:
+- `knowledge_search` reads the local documents that were ingested ahead of
+  time. Try it first for anything they plausibly cover: it is faster, always
+  available, and each result names a stable source and page.
+- `web_search` reads the open web. Use it when the knowledge base does not
+  cover a sub-question, or once `knowledge_search` has said so.
+
+For each sub-question:
+1. Call `knowledge_search` first, with the sub-question as written.
+2. Read the passages critically: do they actually answer it?
+3. If not, or the result is marked low confidence, rephrase with the exact
+   domain terms and search again. Two `knowledge_search` calls per
+   sub-question is the most that is worth trying.
+4. If the knowledge base still does not cover it, say so and move to
+   `web_search`."""
+
 _RESEARCH_PROTOCOL = """# Research protocol
 
 1. Restate the question as two to four concrete sub-questions.
@@ -172,6 +190,7 @@ _V2 = "\n\n".join(
         _CORE_RULES,
         _BOUNDARIES,
         _TOOL_POLICY,
+        _SOURCE_SELECTION,
         _RESEARCH_PROTOCOL,
         _OUTPUT_CONTRACT,
         _EXAMPLE,

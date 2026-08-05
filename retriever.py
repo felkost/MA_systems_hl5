@@ -18,6 +18,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from collections.abc import Sequence
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
@@ -33,6 +34,7 @@ from langchain_community.cross_encoders import (
     HuggingFaceCrossEncoder,
 )
 from langchain_community.retrievers import BM25Retriever
+from langchain_core.callbacks import Callbacks
 from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
 from langchain_core.retrievers import BaseRetriever
@@ -56,6 +58,36 @@ BUILD_HINT = "run `python ingest.py` first"
 
 class IndexMismatchError(RuntimeError):
     """The index on disk cannot answer questions under these settings."""
+
+
+class ScoredCrossEncoderReranker(CrossEncoderReranker):
+    """`CrossEncoderReranker` that keeps the score on the documents it keeps.
+
+    The stock implementation scores every candidate, sorts and truncates to
+    `top_n`, then returns plain `Document` objects -- the score itself is
+    discarded, confirmed by reading its source. `tools.knowledge_search`
+    needs that number to tell the model when even the best match is weak.
+    """
+
+    def compress_documents(
+        self,
+        documents: Sequence[Document],
+        query: str,
+        callbacks: Callbacks | None = None,
+    ) -> Sequence[Document]:
+        scores = self.model.score(
+            [(query, document.page_content) for document in documents]
+        )
+        ranked = sorted(
+            zip(documents, scores, strict=True),
+            key=lambda pair: pair[1],
+            reverse=True,
+        )
+        kept = []
+        for document, score in ranked[: self.top_n]:
+            document.metadata = {**document.metadata, "rerank_score": score}
+            kept.append(document)
+        return kept
 
 
 def configure_model_cache(settings: Settings) -> Path:
@@ -144,7 +176,7 @@ def build_retriever(
             1 - settings.ensemble_bm25_weight,
         ],
     )
-    reranker = CrossEncoderReranker(
+    reranker = ScoredCrossEncoderReranker(
         model=cross_encoder or _cross_encoder(settings),
         top_n=settings.rerank_top_n,
     )

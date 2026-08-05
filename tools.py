@@ -20,9 +20,11 @@ import httpx
 import trafilatura
 from ddgs import DDGS
 from langchain.tools import tool
+from langchain_core.documents import Document
 from langchain_core.tools import BaseTool
 
-from config import load_settings
+from config import Settings, load_settings
+from retriever import IndexMismatchError, get_retriever
 
 SearchResult = TypedDict(
     "SearchResult",
@@ -115,6 +117,62 @@ def read_url(url: str) -> str:
 
 
 @tool
+def knowledge_search(query: str) -> str:
+    """Search the local knowledge base built from the documents in data/.
+
+    Prefer this over web_search for anything the ingested documents might
+    cover: it is faster, always available, and each result names a stable
+    source and page.
+    """
+    normalized_query = query.strip()
+    if not normalized_query:
+        return "ERROR: Search query cannot be empty."
+
+    try:
+        documents = get_retriever().invoke(normalized_query)
+    except (FileNotFoundError, IndexMismatchError) as error:
+        return f"ERROR: {error}"
+    except Exception:
+        # The cause can be a raw model or I/O error, potentially naming a
+        # local path. Report the failure without the details.
+        return "ERROR: Knowledge base search is unavailable."
+
+    if not documents:
+        return "No matching passages in the knowledge base."
+
+    return _format_passages(documents, load_settings())
+
+
+def _format_passages(documents: list[Document], settings: Settings) -> str:
+    count = len(documents)
+    header = f"[{count} document{'s' if count != 1 else ''} found]"
+    passages = "\n".join(
+        f"- [{document.metadata.get('source', 'unknown')}, "
+        f"page {document.metadata.get('page', 0) + 1}] "
+        f"{document.page_content.strip()}"
+        for document in documents
+    )
+
+    top_score = documents[0].metadata.get("rerank_score")
+    warning = ""
+    if top_score is not None and top_score < settings.rerank_confidence_floor:
+        warning = (
+            "\n[low confidence - the knowledge base may not cover this well; "
+            "consider rephrasing the query or using web_search]"
+        )
+
+    text = f"{header}\n{passages}{warning}"
+    if len(text) <= settings.max_knowledge_search_length:
+        return text
+    truncated = text[: settings.max_knowledge_search_length]
+    return (
+        f"{truncated}\n\n"
+        f"[Content truncated to "
+        f"{settings.max_knowledge_search_length} characters.]"
+    )
+
+
+@tool
 def write_report(filename: str, content: str) -> str:
     """Save a completed Markdown research report.
 
@@ -151,4 +209,4 @@ def write_report(filename: str, content: str) -> str:
 # The single source of truth for what the agent can call. `agent.py` builds
 # its tool list from here. Every name below must also appear in the system
 # prompt, or the model never learns that the tool exists.
-TOOLS: list[BaseTool] = [web_search, read_url, write_report]
+TOOLS: list[BaseTool] = [web_search, read_url, knowledge_search, write_report]

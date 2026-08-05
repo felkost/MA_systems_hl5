@@ -1,7 +1,8 @@
-"""LangSmith tracing: what reaches the platform, and what never does.
+"""LangSmith tracing setup.
 
-`Settings` decides, not the ambient environment, and the decision is written
-to `os.environ` because that is the only place the LangSmith SDK reads.
+`Settings` decides whether tracing is on, not the surrounding environment.
+The decision is written to `os.environ`, because that is the only place the
+LangSmith SDK reads it from.
 """
 
 from __future__ import annotations
@@ -14,10 +15,10 @@ from pydantic import SecretStr
 
 from config import Settings
 
-# The SDK resolves its enable flag as `TRACING_V2` before `TRACING`, across
-# both the LANGSMITH and LANGCHAIN namespaces. Writing one name is not the
-# same as owning the decision: a leftover `LANGCHAIN_TRACING_V2=true` from
-# some other project keeps tracing alive after this code has said no.
+# The SDK reads `TRACING_V2` before `TRACING`, in both the LANGSMITH and the
+# LANGCHAIN namespace. All four names must be written: a leftover
+# `LANGCHAIN_TRACING_V2=true` from another project would otherwise keep
+# tracing on after this module has turned it off.
 TRACING_FLAGS = (
     "LANGSMITH_TRACING",
     "LANGSMITH_TRACING_V2",
@@ -45,18 +46,18 @@ def configure_tracing(settings: Settings) -> bool:
     Returns
     -------
     bool
-        Whether tracing is on. `False` when it was requested without a key —
-        a refused request is easier to diagnose than a background thread
-        failing on every span.
+        Whether tracing is on. `False` when tracing was requested without an
+        API key: refusing the request is easier to diagnose than a background
+        thread that fails on every span.
 
     Notes
     -----
-    pydantic-settings parses `.env` without exporting anything, while the
-    SDK reads `os.environ` only. Without this copy a valid key living in
-    `.env` produces zero traces, in complete silence.
+    pydantic-settings reads `.env` without exporting the values, and the SDK
+    reads `os.environ` only. Without this copy, a valid key in `.env` produces
+    no traces and no error message.
 
-    Real environment variables still outrank `.env` for `Settings` itself,
-    so `LANGSMITH_TRACING=false python main.py` disables tracing for one run.
+    Real environment variables take priority over `.env` in `Settings`, so
+    `LANGSMITH_TRACING=false python main.py` disables tracing for one run.
     """
     api_key = settings.langsmith_api_key if settings.langsmith_tracing else None
     enabled = api_key is not None
@@ -70,8 +71,8 @@ def configure_tracing(settings: Settings) -> bool:
         for name in _CREDENTIALS:
             os.environ.pop(name, None)
 
-    # Every LangSmith variable is read once per process and cached, so an
-    # assignment made after the SDK's first lookup is invisible without this.
+    # The SDK caches each variable when it first reads it, so an assignment
+    # made afterwards has no effect without this call.
     cast(Any, langsmith_utils.get_env_var).cache_clear()
     return enabled
 
@@ -82,7 +83,7 @@ def _export_credentials(settings: Settings, api_key: SecretStr) -> None:
     os.environ["LANGSMITH_PROJECT"] = settings.langsmith_project
 
     # LangSmith sends this as X-Tenant-Id and rejects an organization-scoped
-    # key without it. A personal key ignores it.
+    # key without it. A personal key does not need it.
     workspace_id = settings.langsmith_workspace_id
     if workspace_id:
         os.environ["LANGSMITH_WORKSPACE_ID"] = workspace_id

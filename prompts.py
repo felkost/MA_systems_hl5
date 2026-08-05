@@ -1,9 +1,8 @@
 """System-prompt registry.
 
-``v1`` is the flat instruction list this project inherited, kept verbatim as
-a baseline. ``v2`` is section-structured and is what the agent runs on: a
-sibling project measured the two against each other on a LangSmith dataset
-and ``v2`` roughly doubled citation compliance.
+``v1`` is a flat list of numbered instructions, kept as a baseline. ``v2``
+splits the same rules into named sections and is the version the agent runs
+on, because it produces citations far more reliably.
 """
 
 from __future__ import annotations
@@ -130,10 +129,10 @@ Citation format: `[1](#source-1)`, numbered by first appearance. One URL
 keeps one number everywhere it is cited. Every in-text number has a Sources
 entry, and every Sources entry is cited at least once."""
 
-# One example, one topic, one trajectory. The topic is deliberately one the
-# agent will never be asked about: measured elsewhere, an example whose
-# subject matched the question made the model reuse the example's literal
-# search string in 30 runs out of 30.
+# One example, one topic, one sequence of calls. The topic is chosen to be
+# unrelated to the questions the agent will receive: when the example subject
+# matches the question, the model copies the example's search string verbatim
+# instead of writing its own.
 _EXAMPLE = """# Example
 
 A good sequence for "Compare PostgreSQL and MongoDB for a high-write
@@ -153,11 +152,10 @@ Write the report as soon as you have read at least two independent sources
 covering every sub-question. When the tool-call budget is nearly finished,
 write the report immediately with the evidence you already have."""
 
-# The sandwich's bottom half: the rules most likely to be forgotten by the
-# time the model has read several pages, phrased as a checklist and placed
-# where the model checks its own work. Measured elsewhere: restating the
-# citation requirement here moved compliance from 1/10 to 6/6, while
-# restating it inside `# Output contract` changed nothing.
+# A closing checklist. These are the rules the model is most likely to drop
+# after reading several long pages, so they are repeated at the end, where the
+# model checks its own answer. Repeating the citation rule here helps;
+# repeating it inside `# Output contract` does not.
 _BEFORE_YOU_ANSWER = """# Before you answer - confirm each of these
 
 1. Every claim traces to a source you opened, and carries its
@@ -201,9 +199,8 @@ def get_system_prompt(version: str) -> str:
     Raises
     ------
     ValueError
-        If no such version is registered. Loud on purpose: a typo in
-        `PROMPT_VERSION` would otherwise run one version under the name of
-        another, and every comparison built on that name would be noise.
+        If no such version is registered. A typo in `PROMPT_VERSION` must fail
+        here rather than silently fall back to another version.
     """
     try:
         return SYSTEM_PROMPTS[version]
@@ -226,11 +223,11 @@ def build_system_prompt(
     version : str
         Key of `SYSTEM_PROMPTS`.
     max_tool_calls : int
-        Tool-call budget, told to the model up front rather than sprung on it
-        at the last step.
+        Tool-call budget. The model is told the limit at the start, so it can
+        plan how many searches to spend.
     today : datetime.date, optional
-        Date to inject; defaults to the current date. Without it the model
-        reads "latest" as its own training cutoff.
+        Date to insert into the prompt; defaults to the current date. Without
+        it the model treats "latest" as its own training cutoff.
 
     Returns
     -------

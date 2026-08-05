@@ -26,8 +26,8 @@ from tracing import configure_tracing
 MAX_ARGUMENT_LENGTH = 80
 MAX_RESULT_PREVIEW = 160
 
-# The task statement asks for these markers. A Windows console on a non-UTF-8
-# code page cannot encode them, and `print` raises rather than degrading.
+# Emoji markers for the step log. A Windows console on a non-UTF-8 code page
+# cannot encode them, and `print` raises instead of dropping them.
 UTF8_MARKERS = ("\N{WRENCH} Tool call:", "\N{PAPERCLIP} Result:")
 ASCII_MARKERS = ("Tool call:", "Result:")
 
@@ -42,9 +42,9 @@ def configure_console() -> tuple[str, str]:
         accepted UTF-8, plain ASCII when it did not.
     """
     try:
-        # sys.stdout is typed as the narrower TextIO, which has no
-        # reconfigure; the cast is a no-op at runtime, so the except below
-        # still fires if a real stream lacks the method.
+        # sys.stdout is typed as TextIO, which has no reconfigure. The cast is
+        # a no-op at runtime, so the except clause below still catches a
+        # stream that really lacks the method.
         cast(io.TextIOWrapper, sys.stdout).reconfigure(
             encoding="utf-8",
             errors="replace",
@@ -73,8 +73,8 @@ def _format_argument(value: Any) -> str:
 def format_tool_result(content: str, marker: str) -> str:
     """Render one tool result as a single log line.
 
-    Long output is announced by its real size before being truncated, so a
-    5000-character page and a one-line error stay distinguishable.
+    Long output is prefixed with its full size before truncation, so a large
+    page and a short error line stay easy to tell apart.
     """
     text = " ".join(content.split())
     if not text:
@@ -103,8 +103,8 @@ def build_run_config(settings: Settings, thread_id: str) -> RunnableConfig:
         Validated configuration.
     thread_id : str
         Identifier of the conversation. It must stay the same for the whole
-        session: a fresh one per question makes the agent forget everything,
-        even with the checkpointer attached.
+        session. A new value for each question makes the agent lose its
+        memory, even with a checkpointer attached.
 
     Returns
     -------
@@ -132,9 +132,8 @@ def stream_answer(
 ) -> str | None:
     """Run one turn, logging each step, and return the final answer.
 
-    The answer is returned rather than printed because several `AIMessage`
-    updates can arrive during one turn, and printing each would show the
-    same text more than once.
+    The answer is returned instead of printed: one turn can produce several
+    `AIMessage` updates, and printing each one would repeat the same text.
     """
     call_marker, result_marker = markers
     final_answer: str | None = None

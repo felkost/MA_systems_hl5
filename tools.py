@@ -1,12 +1,12 @@
 """The tools the agent can call.
 
-Each tool truncates large output and reports failure as a string starting
-with ``ERROR:`` instead of raising -- a tool error is data the model reads
-and reacts to, not a reason to end the run.
+Each tool truncates large output and returns a failure as a string starting
+with ``ERROR:`` instead of raising. The model reads that string and can react
+to it, so a failed tool does not end the run.
 
-Tool docstrings are model-facing: LangChain sends the whole docstring to the
-model as the tool description, so they stay short and operational rather
-than following the numpydoc layout used elsewhere in this project.
+Tool docstrings are read by the model: LangChain sends the whole docstring as
+the tool description. They therefore stay short and say when to use the tool,
+instead of following the numpydoc layout used in the rest of the code.
 """
 
 from __future__ import annotations
@@ -69,8 +69,8 @@ def web_search(query: str) -> list[SearchResult] | str:
             )
         return results
     except Exception:
-        # Exception text can carry DNS names and local paths, and it would
-        # reach the model verbatim. Report the failure, not the details.
+        # Exception text can contain DNS names and local paths, and it would
+        # reach the model unchanged. Report the failure without the details.
         return "ERROR: Web search is temporarily unavailable."
 
 
@@ -149,7 +149,6 @@ def write_report(filename: str, content: str) -> str:
 
 
 # The single source of truth for what the agent can call. `agent.py` builds
-# its tool list from here, and a prompt test asserts every name below appears
-# in the system prompt -- "added a tool, forgot the prompt" is otherwise
-# invisible until a run goes wrong.
+# its tool list from here. Every name below must also appear in the system
+# prompt, or the model never learns that the tool exists.
 TOOLS: list[BaseTool] = [web_search, read_url, write_report]

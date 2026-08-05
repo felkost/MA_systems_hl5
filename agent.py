@@ -30,8 +30,8 @@ def create_research_agent(
         Validated configuration for this session.
     model : BaseChatModel, optional
         Chat model to run on. Defaults to a `ChatOpenAI` built from
-        `settings`; tests pass a scripted model instead, which is the only
-        reason this parameter exists.
+        `settings`. Passing a model explicitly allows the graph to be built
+        without an API call.
 
     Returns
     -------
@@ -41,8 +41,8 @@ def create_research_agent(
 
     Notes
     -----
-    The order of tool calls is the model's decision. Nothing here prescribes
-    a sequence, and nothing should.
+    The order of tool calls is the model's decision; nothing here prescribes
+    a sequence.
     """
     research_model: BaseChatModel
     if model is None:

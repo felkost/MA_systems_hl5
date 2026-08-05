@@ -16,9 +16,8 @@ class Settings(BaseSettings):
 
     Notes
     -----
-    Only `api_key` and `model_name` declare a `validation_alias`; every other
-    field is matched to its upper-case environment variable by name. Adding
-    an alias elsewhere would only create a second spelling to get wrong.
+    Only `api_key` and `model_name` need a `validation_alias`. Every other
+    field is matched to its upper-case environment variable by name.
     """
 
     api_key: SecretStr = Field(validation_alias="OPENAI_API_KEY")
@@ -32,18 +31,18 @@ class Settings(BaseSettings):
     max_url_content_length: int = Field(default=5000, ge=1000, le=10000)
     http_timeout_seconds: float = Field(default=10.0, ge=1.0, le=60.0)
 
-    # max_tool_calls is what actually bounds a run; recursion_limit is a
-    # graph-level backstop that only fires if the tool-call limit does not.
+    # max_tool_calls bounds a run. recursion_limit is a graph-level limit that
+    # applies only if the tool-call limit does not stop the run first.
     max_tool_calls: int = Field(default=10, ge=1, le=50)
     recursion_limit: int = Field(default=100, ge=2, le=200)
 
     output_dir: str = "output"
 
     embedding_model: str = "text-embedding-3-small"
-    # Matryoshka truncation, measured at stage 7. None keeps the model's
-    # native width; the value is part of the index manifest either way,
-    # because an index and a retriever that disagree on it return plausible
-    # nonsense rather than an error.
+    # Truncate each embedding vector to this many dimensions. None keeps the
+    # model's full width. The value is recorded in the index manifest, because
+    # a retriever that reads an index built with a different width returns
+    # wrong results instead of an error.
     embedding_dimensions: int | None = Field(default=None, ge=64, le=3072)
     data_dir: str = "data"
     index_dir: str = "index"
@@ -52,15 +51,12 @@ class Settings(BaseSettings):
     chunk_overlap: int = Field(default=100, ge=0, le=1000)
 
     reranker_model: str = "BAAI/bge-reranker-base"
-    # "auto" resolves to cuda when torch reports a device, cpu otherwise. The
-    # three spellings are a Literal rather than a str because a typo would
-    # otherwise reach torch as a device name, or degrade to the CPU unnoticed
-    # -- and on this machine that is the difference between free VRAM and a
-    # 1.1 GB model swapping in 0.9 GB of RAM.
+    # "auto" selects cuda when torch reports a device, cpu otherwise. A
+    # Literal, not a str: an unknown value is rejected at startup instead of
+    # reaching torch or falling back to the CPU without a warning.
     reranker_device: Literal["auto", "cpu", "cuda"] = "auto"
-    # Candidates per ensemble arm, not in total: recall lost here cannot be
-    # recovered downstream, because the reranker only reorders what it was
-    # given.
+    # Candidates per ensemble arm, not in total. The reranker only reorders
+    # what it receives, so documents missed here cannot be recovered.
     retrieval_top_k: int = Field(default=20, ge=1, le=100)
     rerank_top_n: int = Field(default=3, ge=1, le=20)
     ensemble_bm25_weight: float = Field(default=0.4, ge=0.0, le=1.0)
@@ -80,12 +76,11 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _overlap_fits_in_a_chunk(self) -> Settings:
-        """Reject an overlap the splitter cannot honour.
+        """Reject an overlap that is too large for the chunk size.
 
-        `RecursiveCharacterTextSplitter` raises on `chunk_overlap >=
-        chunk_size` only once it starts splitting -- minutes into an
-        ingestion run, after the documents are loaded. The same two numbers
-        are known at startup.
+        `RecursiveCharacterTextSplitter` raises this error only once it starts
+        splitting, which happens after the documents are loaded. Both values
+        are already known at startup.
         """
         if self.chunk_overlap >= self.chunk_size:
             raise ValueError(
@@ -96,15 +91,12 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def _reranker_has_enough_candidates(self) -> Settings:
-        """Reject a funnel asked to keep more than it can ever retrieve.
+        """Reject a `rerank_top_n` larger than the candidate pool can hold.
 
-        Each arm of the ensemble returns `retrieval_top_k` documents and the
-        two overlap, so the fused pool holds between `retrieval_top_k` and
-        twice that. Above the upper bound the second stage cannot filter
-        anything on any query, which is a configuration error rather than a
-        preference -- the bound is deliberately the possible one, because
-        `rerank_top_n` between the two is a legitimate setting on a small
-        corpus.
+        Each arm returns `retrieval_top_k` documents and the two arms overlap,
+        so the merged pool holds between `retrieval_top_k` and twice that
+        number. Only above the upper bound can the reranker never filter
+        anything. A value between the two bounds is valid on a small corpus.
         """
         pool = 2 * self.retrieval_top_k
         if self.rerank_top_n > pool:
@@ -131,9 +123,8 @@ def load_settings() -> Settings:
 
     Notes
     -----
-    `model_validate({})` rather than `Settings()`: the constructor form makes
-    mypy report the required `api_key` as a missing argument, and the values
-    arrive from the environment rather than from parameters. Silencing that
-    with `# type: ignore` would hide the same class of error elsewhere.
+    `model_validate({})` is used instead of `Settings()`. The values come from
+    the environment, not from arguments, and the constructor form makes mypy
+    report the required `api_key` as a missing argument.
     """
     return Settings.model_validate({})

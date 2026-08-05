@@ -1,9 +1,9 @@
 """Filesystem locations, anchored to the checkout rather than to the caller.
 
-`Settings` keeps its paths relative (`data`, `index`, `.cache/models`) so that
-no machine-specific string ever reaches `.env`; resolving them here is what
-makes `python ingest.py` write the same index whatever directory it is run
-from, and the model cache land on the same drive as the checkout.
+`Settings` stores its paths as relative strings (`data`, `index`,
+`.cache/models`) so that no machine-specific path reaches `.env`. Resolving
+them here means `python ingest.py` writes the same index from any working
+directory, and the model cache stays inside the checkout.
 """
 
 from __future__ import annotations
@@ -54,6 +54,6 @@ def corpus_path(index_dir: str | Path) -> Path:
     Notes
     -----
     BM25 scores raw text and cannot read Chroma's vectors, so the chunks are
-    written a second time in plain JSON rather than rebuilt from the store.
+    also stored as plain JSON.
     """
     return resolve(index_dir) / "chunks.json"

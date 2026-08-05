@@ -1,12 +1,10 @@
 """Build the knowledge index from `data/`.
 
-Run it on its own: `python ingest.py`. Ingestion is a separate process from
-the agent by design -- the index is built once and read many times, and
-`knowledge_search` must never trigger embedding of `data/`.
+Run as a separate command: `python ingest.py`. The index is built once and
+read many times, so retrieval never triggers embedding of `data/`.
 
-A repeated run costs nothing: chunk ids are derived from provenance, so a
-source file whose chunks are already stored is skipped without being
-embedded again.
+A repeated run is free: chunk ids are derived from the file contents, so a
+source file that is already indexed is skipped instead of embedded again.
 """
 
 from __future__ import annotations
@@ -45,9 +43,8 @@ class IngestStats:
     files, pages, chunks : int
         Source files read, page-level documents loaded, chunks in the index.
     added : int
-        Chunks embedded and written this run. Zero means every source file
-        was already indexed unchanged -- the cheap case, and the one the
-        second run has to hit.
+        Chunks embedded and written during this run. Zero means every source
+        file was already indexed and unchanged.
     seconds : float
         Wall time of the run.
     """
@@ -69,8 +66,8 @@ def ingest(settings: Settings, embeddings: Embeddings | None = None) -> IngestSt
         Validated configuration. `data_dir`, `index_dir`, `collection_name`,
         `chunk_size`, `chunk_overlap` and the embedding fields are read here.
     embeddings : Embeddings, optional
-        Embedding backend. Defaults to OpenAI; tests pass a fake one, which
-        is what keeps the suite offline.
+        Embedding backend. Defaults to OpenAI. Passing one explicitly allows
+        ingestion to run without network access.
 
     Returns
     -------
@@ -84,9 +81,9 @@ def ingest(settings: Settings, embeddings: Embeddings | None = None) -> IngestSt
 
     Notes
     -----
-    `@traceable` is not decoration: `Embeddings` is not a `Runnable` and has
-    no callbacks, so without it ingestion emits nothing to LangSmith however
-    tracing is configured.
+    `@traceable` is required here: `Embeddings` is not a `Runnable` and has no
+    callbacks, so without it ingestion sends nothing to LangSmith, whatever
+    the tracing settings are.
     """
     started = time.perf_counter()
     index_dir = paths.resolve(settings.index_dir)
@@ -123,10 +120,10 @@ def ingest(settings: Settings, embeddings: Embeddings | None = None) -> IngestSt
 def _load_documents(data_dir: Path) -> list[Document]:
     """Read every supported file as one document per page.
 
-    Metadata is rebuilt rather than kept: pypdf hands back a producer, a
+    Metadata is rebuilt instead of reused: pypdf returns a producer, a
     creation date and other values that differ between machines, and Chroma
-    rejects the `None`s among them. `source` is the file name, not the full
-    path, so a chunk id does not depend on where the repository was cloned.
+    rejects the `None` values among them. `source` is the file name, not the
+    full path, so a chunk id does not depend on the location of the checkout.
     """
     if not data_dir.is_dir():
         raise FileNotFoundError(
@@ -166,15 +163,15 @@ def _read_pdf(path: Path) -> list[Document]:
 def _chunk_id(chunk: Document) -> str:
     """Derive a stable id from the chunk's provenance and its text.
 
-    Without explicit ids Chroma assigns a fresh UUID on every run and the
-    whole corpus is silently duplicated; retrieval then returns the same
-    passage several times, with no error anywhere.
+    Without explicit ids Chroma assigns a new UUID on every run and duplicates
+    the whole corpus. Retrieval then returns the same passage several times,
+    and nothing reports an error.
 
-    The text belongs in the key as much as the provenance does. An edit that
-    does not shift the offsets after it -- a corrected word, a replaced
-    sentence -- leaves `source|page|start_index` identical, so a provenance-
-    only id makes the changed chunk look like one already in the index and
-    the old text stays there for good.
+    The chunk text is part of the key, not only its position. An edit that
+    does not move the offsets after it -- a corrected word, a replaced
+    sentence -- leaves `source|page|start_index` unchanged, so an id built
+    from the position alone would mark the new text as already indexed and the
+    old text would stay in the index.
     """
     meta = chunk.metadata
     key = (
@@ -187,12 +184,12 @@ def _chunk_id(chunk: Document) -> str:
 def _synchronize(store: Chroma, chunks: list[Document]) -> int:
     """Bring the collection in line with `chunks`, file by file.
 
-    Returns the number of chunks embedded. Chroma embeds everything handed
-    to `add_documents`, ids or not, so skipping the unchanged files -- not
-    the unchanged chunks -- is what makes a repeated run free. A file whose
-    chunk set changed is replaced whole: an edit shifts every offset after
-    it, and adding the new chunks without deleting the old ones would leave
-    the previous text in the index, matchable and wrong.
+    Returns the number of chunks embedded. Chroma embeds everything passed to
+    `add_documents`, with or without ids, so a repeated run is only free if
+    whole unchanged files are skipped. A file whose chunk set changed is
+    replaced completely: an edit moves every offset after it, and adding the
+    new chunks without deleting the old ones would leave the previous text in
+    the index, where it can still be retrieved.
     """
     added = 0
     for source, source_chunks in _by_source(chunks).items():
@@ -234,9 +231,9 @@ def _write_manifest(
 ) -> None:
     """Record what the index was built with.
 
-    `retriever.py` refuses an index whose manifest disagrees with the current
-    settings. A changed embedding model or a truncated dimension does not
-    fail loudly on its own -- it returns plausible nonsense.
+    `retriever.py` refuses an index whose manifest does not match the current
+    settings. A different embedding model or vector width does not raise an
+    error on its own; it returns wrong results.
     """
     manifest = {
         "embedding_model": settings.embedding_model,

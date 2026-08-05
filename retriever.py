@@ -1,16 +1,16 @@
 """Two-stage retrieval over the index that `ingest.py` builds.
 
-Stage 1 fuses a semantic arm (Chroma) with a lexical arm (BM25) and aims at
-recall: what the funnel drops here cannot be recovered later, because the
-reranker only reorders what it was given. Stage 2 is a cross encoder that
-reads query and passage together and aims at precision, cutting the fused
-candidates down to `rerank_top_n`.
+The first stage merges a semantic arm (Chroma) with a lexical arm (BM25) and
+aims at recall: documents it misses cannot be recovered later, because the
+reranker only reorders what it receives. The second stage is a cross encoder
+that reads query and passage together and aims at precision, cutting the
+merged candidates down to `rerank_top_n`.
 
-Both stages are LangChain retrievers rather than hand-written functions. That
-is a deliberate cost: `BaseRetriever.invoke` emits a LangSmith span with the
-query in and the documents out, so the fused candidate list and the reranked
-survivors are both visible in a trace. A local `rerank(documents, query)`
-would produce the same ranking and no evidence that it did anything.
+Both stages are LangChain retrievers rather than plain functions.
+`BaseRetriever.invoke` emits a LangSmith span with the query and the
+documents, so a trace shows the candidate list before and after reranking. A
+local `rerank(documents, query)` would give the same ranking but no record of
+it.
 """
 
 from __future__ import annotations
@@ -41,10 +41,10 @@ from langchain_openai import OpenAIEmbeddings
 import paths
 from config import Settings, load_settings
 
-# Manifest fields whose mismatch makes the stored vectors unreadable rather
-# than merely stale. `chunk_size` and `chunk_overlap` are recorded next to
-# them, but chunks written at one size are still answerable at another -- only
-# differently shaped -- so they are provenance, not grounds for refusal.
+# Manifest fields that make the stored vectors unusable when they differ.
+# `chunk_size` and `chunk_overlap` are recorded next to them but are not
+# checked: chunks written at one size still work at another, only with
+# different boundaries.
 INCOMPATIBLE_FIELDS = (
     "embedding_model",
     "embedding_dimensions",
@@ -74,19 +74,15 @@ def configure_model_cache(settings: Settings) -> Path:
 
     Notes
     -----
-    The values are written, not defaulted: an `HF_HOME` left behind by another
-    project would otherwise decide where a gigabyte of model lands. Same
-    reasoning as `tracing.configure_tracing` overwriting every tracing flag
-    instead of trusting what it found -- `Settings` decides, the ambient
-    environment does not.
+    The variables are overwritten, not set as defaults: an `HF_HOME` left by
+    another project would otherwise decide where a large model is downloaded.
 
-    `HF_HOME` alone cannot carry this, which is why `_cross_encoder` also
-    passes `cache_folder` explicitly. `huggingface_hub` computes its cache
-    location once, at import, and importing this module already pulls it in
-    through `langchain_community.cross_encoders`; anything written here is
-    therefore too late for it. `TORCH_HOME` is read on use and does apply, and
-    the variables still reach a subprocess or a library imported later, so
-    they are worth setting -- just not worth trusting.
+    `HF_HOME` alone is not enough, which is why `_cross_encoder` also passes
+    `cache_folder`. `huggingface_hub` computes its cache location once, when it
+    is imported, and importing this module already imports it through
+    `langchain_community.cross_encoders`. A value written here therefore
+    arrives too late for that library. `TORCH_HOME` is read on use and does
+    apply, and both variables still reach subprocesses.
     """
     cache = paths.resolve(settings.model_cache_dir)
     cache.mkdir(parents=True, exist_ok=True)
@@ -108,11 +104,11 @@ def build_retriever(
         `retrieval_top_k`, `rerank_top_n` and `ensemble_bm25_weight` shape the
         funnel; `index_dir` and `collection_name` locate the index.
     embeddings : Embeddings, optional
-        Query embedder. Defaults to OpenAI; tests pass a scripted one, which
-        is what keeps the suite offline.
+        Query embedder. Defaults to OpenAI. Passing one explicitly allows the
+        retriever to be built without network access.
     cross_encoder : BaseCrossEncoder, optional
-        Reranking model. Defaults to `reranker_model` on `reranker_device`;
-        passing one here is what stops a test from downloading 1.1 GB.
+        Reranking model. Defaults to `reranker_model` on `reranker_device`.
+        Passing one explicitly avoids downloading about 1.1 GB.
 
     Returns
     -------
@@ -123,14 +119,14 @@ def build_retriever(
     Raises
     ------
     FileNotFoundError
-        If the index or the chunk dump is missing.
+        If the index or the chunk file is missing.
     IndexMismatchError
         If the index was built with settings that make its vectors unusable,
         or if it holds no chunks at all.
 
     See Also
     --------
-    get_retriever : The cached, zero-argument form the tool layer calls.
+    get_retriever : The cached form that takes no arguments.
     """
     _verify_manifest(settings)
     chunks = _load_chunks(settings)
@@ -164,10 +160,9 @@ def get_retriever() -> BaseRetriever:
 
     Notes
     -----
-    Loading the cross encoder takes seconds and reserves about 1.1 GB; doing
-    it per tool call would turn a sub-second search into a multi-second one
-    and make a three-step run feel broken. The cache is per process, which is
-    why `ingest.py` and the agent are separate entry points.
+    Loading the cross encoder takes several seconds and about 1.1 GB of
+    memory. Building it once per tool call would make every search several
+    seconds slower. The cache lasts for the life of the process.
     """
     return build_retriever(load_settings())
 
@@ -175,10 +170,10 @@ def get_retriever() -> BaseRetriever:
 def _verify_manifest(settings: Settings) -> dict[str, Any]:
     """Refuse an index these settings cannot read.
 
-    A foreign index does not fail on its own: vectors from another embedding
-    model live in another space and still return nearest neighbours, and a
-    collection name that does not exist reads as an empty one. Both answer
-    plausibly and wrongly, so the manifest is checked rather than trusted.
+    A mismatched index does not raise an error on its own. Vectors from
+    another embedding model belong to a different space but still return
+    nearest neighbours, and a collection name that does not exist reads as an
+    empty collection. Both give wrong answers, so the manifest is checked.
     """
     path = paths.manifest_path(settings.index_dir)
     if not path.is_file():
@@ -201,12 +196,12 @@ def _verify_manifest(settings: Settings) -> dict[str, Any]:
 
 
 def _load_chunks(settings: Settings) -> list[Document]:
-    """Read the chunk dump the lexical arm scores.
+    """Read the chunk file that the lexical arm scores.
 
-    BM25 works on text and cannot read Chroma's vectors, which is why
-    `ingest.py` writes the chunks a second time. The explicit encoding is not
-    decoration: `read_text()` uses the process locale, and real PDF text kills
-    it at the first non-Latin byte.
+    BM25 works on text and cannot read Chroma's vectors, so `ingest.py` also
+    writes the chunks as JSON. The explicit encoding is required:
+    `read_text()` uses the locale of the process, which fails on the first
+    non-Latin character of real PDF text.
     """
     path = paths.corpus_path(settings.index_dir)
     if not path.is_file():
@@ -214,8 +209,8 @@ def _load_chunks(settings: Settings) -> list[Document]:
 
     payload = json.loads(path.read_text(encoding="utf-8"))
     if not payload:
-        # BM25Retriever.from_documents([]) raises inside rank_bm25, far enough
-        # from the cause that the message is no help.
+        # BM25Retriever.from_documents([]) raises inside rank_bm25, with a
+        # message that does not name the real cause.
         raise IndexMismatchError(f"the chunk dump at {path} is empty -- {BUILD_HINT}")
     return [
         Document(page_content=chunk["text"], metadata=chunk["metadata"])
@@ -232,12 +227,12 @@ def _store(settings: Settings, embeddings: Embeddings | None) -> Chroma:
 
 
 def _embeddings(settings: Settings) -> Embeddings:
-    """Build the query embedder `ingest.py` used for the documents.
+    """Build the query embedder that matches the one `ingest.py` used.
 
-    The two modules have to agree on the model and on the truncation, and it
-    is the manifest -- not a shared constructor -- that enforces it: the check
-    compares what the index recorded against what these settings say, which
-    catches a `.env` edit as well as a code change.
+    Both modules must agree on the model and on the vector width. The manifest
+    check enforces that at run time by comparing the recorded values with the
+    current settings, which catches an edit to `.env` as well as one to the
+    code.
     """
     arguments: dict[str, Any] = {
         "model": settings.embedding_model,
@@ -249,13 +244,13 @@ def _embeddings(settings: Settings) -> Embeddings:
 
 
 def _cross_encoder(settings: Settings) -> BaseCrossEncoder:
-    """Load the reranking model, on the device and in the cache we chose.
+    """Load the reranking model on the configured device and cache directory.
 
-    `model_kwargs` here is not Hugging Face's: `HuggingFaceCrossEncoder` hands
-    the whole dict to `sentence_transformers.CrossEncoder` as keyword
-    arguments, which is what lets `cache_folder` through. That parameter, not
-    `HF_HOME`, is what actually decides where the download lands by this point
-    -- see `configure_model_cache`.
+    `model_kwargs` is not Hugging Face's argument of the same name:
+    `HuggingFaceCrossEncoder` passes the whole dict to
+    `sentence_transformers.CrossEncoder` as keyword arguments, which is how
+    `cache_folder` reaches it. That parameter, not `HF_HOME`, decides where the
+    model is downloaded -- see `configure_model_cache`.
     """
     cache = configure_model_cache(settings)
     return HuggingFaceCrossEncoder(
@@ -268,11 +263,10 @@ def _cross_encoder(settings: Settings) -> BaseCrossEncoder:
 
 
 def _resolve_device(settings: Settings) -> str:
-    """Answer `auto` with what this machine actually has.
+    """Resolve `auto` to the device this machine actually has.
 
-    `torch` is imported here rather than at module level because a fixed
-    `reranker_device` needs no answer from it, and the import alone costs
-    seconds.
+    `torch` is imported inside the function: a fixed `reranker_device` does not
+    need it, and the import itself takes several seconds.
     """
     if settings.reranker_device != "auto":
         return settings.reranker_device
@@ -285,8 +279,8 @@ def _resolve_device(settings: Settings) -> str:
 def _tokenize(text: str) -> list[str]:
     """Fold case and drop punctuation before BM25 sees the text.
 
-    BM25 matches tokens literally, so without this "seq2seq", "Seq2seq" and
-    "seq2seq," are three separate terms -- and rare exact terms are the whole
-    reason the lexical arm is there.
+    BM25 matches tokens literally. Without this step "seq2seq", "Seq2seq" and
+    "seq2seq," are three different terms, and the lexical arm loses the rare
+    exact matches it exists to find.
     """
     return re.findall(r"\w+", text.lower())

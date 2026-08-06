@@ -5,6 +5,9 @@ Every tunable value lives here. Prompt text lives in `prompts.py`.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Literal
 
 from pydantic import Field, SecretStr, model_validator
@@ -68,6 +71,10 @@ class Settings(BaseSettings):
     rerank_confidence_floor: float = 0.3
     max_knowledge_search_length: int = Field(default=3000, ge=500, le=10000)
 
+    # Read by both evals/upload_dataset.py and evals/run_eval.py, so the two
+    # always agree on which LangSmith dataset holds the eval questions.
+    eval_dataset_name: str = "research-agent-hl5-eval"
+
     langsmith_tracing: bool = False
     langsmith_api_key: SecretStr | None = None
     langsmith_endpoint: str = "https://api.smith.langchain.com"
@@ -114,13 +121,36 @@ class Settings(BaseSettings):
         return self
 
 
+_output_dir_override: ContextVar[str | None] = ContextVar(
+    "_output_dir_override", default=None
+)
+
+
+@contextmanager
+def override_output_dir(path: str) -> Iterator[None]:
+    """Redirect every `load_settings()` call in this context to `path`.
+
+    A concurrent LangSmith `evaluate()` run calls `write_report` for several
+    dataset examples at once, and `write_report` reads `Settings.output_dir`
+    fresh on every call. A lock around it would serialise the whole
+    experiment instead of isolating one example from another; a `ContextVar`
+    does not, because each example wraps its run in `copy_context().run(...)`.
+    """
+    token = _output_dir_override.set(path)
+    try:
+        yield
+    finally:
+        _output_dir_override.reset(token)
+
+
 def load_settings() -> Settings:
     """Build `Settings` from the environment and `.env`.
 
     Returns
     -------
     Settings
-        Validated configuration.
+        Validated configuration. `output_dir` is replaced with the active
+        `override_output_dir` value, if any.
 
     Raises
     ------
@@ -133,4 +163,8 @@ def load_settings() -> Settings:
     the environment, not from arguments, and the constructor form makes mypy
     report the required `api_key` as a missing argument.
     """
-    return Settings.model_validate({})
+    settings = Settings.model_validate({})
+    override = _output_dir_override.get()
+    if override is None:
+        return settings
+    return settings.model_copy(update={"output_dir": override})

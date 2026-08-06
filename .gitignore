@@ -26,6 +26,10 @@ docs/
 archive/
 example_output/
 
+# Stage-7 measurement scripts. Throwaway by design: only the report they
+# write under output/ is a permanent artifact, not the scripts themselves.
+experiments/
+
 # Vector index and BM25 corpus. Rebuilt by `python ingest.py`; a committed
 # index would go stale against data/ with no signal that it had.
 index/

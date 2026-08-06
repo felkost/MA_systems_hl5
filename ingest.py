@@ -9,29 +9,46 @@ source file that is already indexed is skipped instead of embedded again.
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 import time
 from collections import defaultdict
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+import neo4j
 import pypdf
 from langchain_chroma import Chroma
 from langchain_core.documents import Document
 from langchain_core.embeddings import Embeddings
-from langchain_openai import OpenAIEmbeddings
+from langchain_core.language_models import BaseChatModel
+from langchain_openai import ChatOpenAI, OpenAIEmbeddings
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from langsmith import traceable
 from pydantic import ValidationError
 
 import paths
 from config import Settings, load_settings
+from graph import (
+    GraphUnavailableError,
+    extract_triples,
+    extract_triples_freeform,
+    get_driver,
+    write_triples,
+)
 from tracing import configure_tracing
 
 TEXT_SUFFIXES = frozenset({".txt", ".md"})
 PDF_SUFFIX = ".pdf"
+
+# Chunks sampled for the schema-vs-free-form relation-name diversity
+# measurement (docs/implementation-plan-hl5.md, stage 8). Small on purpose:
+# it doubles the LLM calls for the chunks it covers, and the comparison only
+# needs enough chunks to show whether free extraction actually diverges.
+GRAPH_DIVERSITY_SAMPLE_SIZE = 20
 
 
 @dataclass(frozen=True)
@@ -115,6 +132,126 @@ def ingest(settings: Settings, embeddings: Embeddings | None = None) -> IngestSt
         added=added,
         seconds=round(time.perf_counter() - started, 2),
     )
+
+
+@dataclass(frozen=True)
+class GraphIngestStats:
+    """What one `ingest.py --graph` run did.
+
+    Attributes
+    ----------
+    chunks : int
+        Chunks read from the corpus dump and offered to extraction.
+    triples_written : int
+        Relations merged into the graph -- one `write_triples` call per
+        chunk's extracted triples, summed.
+    schema_relation_types, freeform_relation_types : int
+        Distinct predicate strings seen on `diversity_sample_size` chunks,
+        under the closed schema and under no constraint. The comparison this
+        stage's own report repeats from lecture 6.
+    diversity_sample_size : int
+        How many chunks the diversity comparison covered -- doubles their
+        LLM calls, so it stays a sample, not the whole corpus.
+    seconds : float
+        Wall time of the run.
+    """
+
+    chunks: int
+    triples_written: int
+    schema_relation_types: int
+    freeform_relation_types: int
+    diversity_sample_size: int
+    seconds: float
+
+
+@traceable(run_type="chain", name="ingest_graph")
+def ingest_graph(
+    settings: Settings,
+    model: BaseChatModel | None = None,
+    driver: neo4j.Driver | None = None,
+) -> GraphIngestStats:
+    """Extract entities and relations from the corpus into the graph.
+
+    Parameters
+    ----------
+    settings : Settings
+        `neo4j_database` and the model fields are read here.
+    model : BaseChatModel, optional
+        Extraction model. Defaults to `ChatOpenAI` built from `settings`.
+        Passing one explicitly allows this to run without an API call.
+    driver : neo4j.Driver, optional
+        Defaults to `graph.get_driver()`. Passing one explicitly allows this
+        to run without a Neo4j container.
+
+    Returns
+    -------
+    GraphIngestStats
+        Counts and wall time of the run.
+
+    Raises
+    ------
+    FileNotFoundError
+        If the corpus dump `ingest()` writes is missing -- run the plain
+        ingest first.
+    GraphUnavailableError
+        If Neo4j is not configured and no `driver` was passed.
+
+    Notes
+    -----
+    Reads the same `chunks.json` the lexical retriever reads, rather than
+    re-parsing `data_dir`: `ingest()` already wrote it in this run or an
+    earlier one, and re-parsing would extract from text that may not match
+    what is actually indexed.
+    """
+    started = time.perf_counter()
+    chunks = _load_corpus_chunks(settings)
+
+    extraction_model = model or ChatOpenAI(
+        model=settings.model_name,
+        api_key=settings.api_key,
+        temperature=0,
+    )
+    graph_driver = driver or get_driver()
+    sample_size = min(len(chunks), GRAPH_DIVERSITY_SAMPLE_SIZE)
+
+    triples_written = 0
+    schema_predicates: set[str] = set()
+    freeform_predicates: set[str] = set()
+    for index, chunk in enumerate(chunks):
+        text = str(chunk["text"])
+        metadata = chunk["metadata"]
+        source = f"{metadata['source']}|{metadata['page']}"
+
+        triples = extract_triples(text, extraction_model)
+        schema_predicates.update(triple.predicate for triple in triples)
+        triples_written += write_triples(
+            graph_driver, triples, source, settings.neo4j_database
+        )
+
+        if index < sample_size:
+            free_triples = extract_triples_freeform(text, extraction_model)
+            freeform_predicates.update(
+                free_triple.predicate.strip().lower() for free_triple in free_triples
+            )
+
+    return GraphIngestStats(
+        chunks=len(chunks),
+        triples_written=triples_written,
+        schema_relation_types=len(schema_predicates),
+        freeform_relation_types=len(freeform_predicates),
+        diversity_sample_size=sample_size,
+        seconds=round(time.perf_counter() - started, 2),
+    )
+
+
+def _load_corpus_chunks(settings: Settings) -> list[dict[str, Any]]:
+    path = paths.corpus_path(settings.index_dir)
+    if not path.is_file():
+        raise FileNotFoundError(
+            f"no chunk dump at {path} -- run `python ingest.py` first"
+        )
+    payload: list[dict[str, Any]] = json.loads(path.read_text(encoding="utf-8"))
+    return payload
 
 
 def _load_documents(data_dir: Path) -> list[Document]:
@@ -257,7 +394,21 @@ def _embeddings(settings: Settings) -> Embeddings:
     return OpenAIEmbeddings(**arguments)
 
 
-def main() -> None:
+def _parse_args(argv: Sequence[str] | None) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(
+        description="Build the knowledge index from data/."
+    )
+    parser.add_argument(
+        "--graph",
+        action="store_true",
+        help="Also extract entities and relations into the Neo4j knowledge graph.",
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    args = _parse_args(argv)
+
     try:
         settings = load_settings()
     except ValidationError:
@@ -279,6 +430,21 @@ def main() -> None:
         f"({stats.added} embedded this run)."
     )
     print(f"Index: {paths.resolve(settings.index_dir)}")
+
+    if args.graph:
+        try:
+            graph_stats = ingest_graph(settings)
+        except GraphUnavailableError as error:
+            print(f"Graph ingestion skipped: {error}")
+            raise SystemExit(1)
+        print(
+            f"Graph: {graph_stats.triples_written} relations from "
+            f"{graph_stats.chunks} chunks in {graph_stats.seconds}s. "
+            f"Relation-name diversity on a sample of "
+            f"{graph_stats.diversity_sample_size} chunks -- "
+            f"schema: {graph_stats.schema_relation_types}, "
+            f"free-form: {graph_stats.freeform_relation_types}."
+        )
 
 
 if __name__ == "__main__":

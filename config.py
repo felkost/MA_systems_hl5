@@ -93,6 +93,17 @@ class Settings(BaseSettings):
     # always agree on which LangSmith dataset holds the eval questions.
     eval_dataset_name: str = "research-agent-hl5-eval"
 
+    # The knowledge graph is optional: an unset password must not stop the
+    # agent from starting, only stop graph_search and `ingest.py --graph`
+    # from doing anything, the same way a missing index only disables
+    # knowledge_search. docker-compose.yml requires NEO4J_PASSWORD to start
+    # the container; Settings does not require it to start the agent.
+    neo4j_uri: str = "bolt://localhost:7687"
+    neo4j_user: str = "neo4j"
+    neo4j_password: SecretStr | None = None
+    neo4j_database: str = "neo4j"
+    max_graph_search_length: int = Field(default=2000, ge=500, le=10000)
+
     langsmith_tracing: bool = False
     langsmith_api_key: SecretStr | None = None
     langsmith_endpoint: str = "https://api.smith.langchain.com"

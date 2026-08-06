@@ -4,6 +4,11 @@ on:
   push:
     branches: [main]
   pull_request:
+  # Manual re-run without a commit. Added after 2026-08-06, when a GitHub
+  # Actions outage left an open PR with no run at all and no way to ask for
+  # one: reopening the PR re-fires `pull_request` but produces nothing while
+  # run creation itself is down.
+  workflow_dispatch:
 
 permissions:
   contents: read

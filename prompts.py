@@ -99,7 +99,7 @@ _TOOL_POLICY = """# Tool policy
 
 _SOURCE_SELECTION = """# Source selection
 
-Two sources exist, and you choose between them for every sub-question:
+Two sources hold content, and you choose between them for every sub-question:
 - `knowledge_search` reads the local documents that were ingested ahead of
   time. Try it first for anything they plausibly cover: it is faster, always
   available, and each result names a stable source and page.
@@ -113,7 +113,14 @@ For each sub-question:
    domain terms and search again. Two `knowledge_search` calls per
    sub-question is the most that is worth trying.
 4. If the knowledge base still does not cover it, say so and move to
-   `web_search`."""
+   `web_search`.
+
+A third tool, `graph_search`, holds no content of its own: it looks up how
+named entities relate to each other in a knowledge graph built from the
+corpus. Reach for it after `knowledge_search` when a question spans several
+documents ("which X was used by the Y that does Z") -- search for the first
+entity, then call `graph_search` again with a related entity the result
+named, following the chain one hop at a time."""
 
 _RESEARCH_PROTOCOL = """# Research protocol
 

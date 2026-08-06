@@ -1,0 +1,13 @@
+services:
+  neo4j:
+    image: neo4j:5-community
+    container_name: hl5-neo4j
+    ports: ["7474:7474", "7687:7687"]
+    environment:
+      NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:?set NEO4J_PASSWORD in .env}
+      # Explicit limits: the host has 8 GB total and Docker Desktop already
+      # takes ~1.5 GB. Neo4j's defaults would size themselves to the host.
+      NEO4J_server_memory_heap_max__size: 512M
+      NEO4J_server_memory_pagecache_size: 256M
+    volumes:
+      - ./docker/neo4j/data:/data

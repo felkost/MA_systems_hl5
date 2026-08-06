@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import TypedDict
+from typing import Any, TypedDict
 from urllib.parse import urlparse
 
 import httpx
@@ -24,6 +24,7 @@ from langchain_core.documents import Document
 from langchain_core.tools import BaseTool
 
 from config import Settings, load_settings
+from graph import GraphUnavailableError, get_driver, query_entity
 from retriever import IndexMismatchError, get_retriever
 
 SearchResult = TypedDict(
@@ -173,6 +174,53 @@ def _format_passages(documents: list[Document], settings: Settings) -> str:
 
 
 @tool
+def graph_search(entity: str) -> str:
+    """Find how an entity relates to others in the knowledge graph.
+
+    Use after knowledge_search when the question spans several documents:
+    "which X was used by the Y that does Z". Call again with a name found in
+    the results to follow the chain one more hop.
+    """
+    normalized_entity = entity.strip()
+    if not normalized_entity:
+        return "ERROR: Entity name cannot be empty."
+
+    try:
+        settings = load_settings()
+        rows = query_entity(get_driver(), normalized_entity, settings.neo4j_database)
+    except GraphUnavailableError as error:
+        return f"ERROR: {error}"
+    except Exception:
+        # The cause can be a driver or server error naming a host or a local
+        # path. Report the failure without the details.
+        return "ERROR: Knowledge graph is unavailable."
+
+    if not rows:
+        return f"No relations found for {normalized_entity!r} in the knowledge graph."
+
+    return _format_graph_rows(rows, settings)
+
+
+def _format_graph_rows(rows: list[dict[str, Any]], settings: Settings) -> str:
+    count = len(rows)
+    header = f"[{count} relation{'s' if count != 1 else ''} found]"
+    lines = "\n".join(
+        f"- {row['entity']} {row['relation']} {row['other']} ({row['other_type']})"
+        for row in rows
+    )
+
+    text = f"{header}\n{lines}"
+    if len(text) <= settings.max_graph_search_length:
+        return text
+    truncated = text[: settings.max_graph_search_length]
+    return (
+        f"{truncated}\n\n"
+        f"[Content truncated to "
+        f"{settings.max_graph_search_length} characters.]"
+    )
+
+
+@tool
 def write_report(filename: str, content: str) -> str:
     """Save a completed Markdown research report.
 
@@ -209,4 +257,10 @@ def write_report(filename: str, content: str) -> str:
 # The single source of truth for what the agent can call. `agent.py` builds
 # its tool list from here. Every name below must also appear in the system
 # prompt, or the model never learns that the tool exists.
-TOOLS: list[BaseTool] = [web_search, read_url, knowledge_search, write_report]
+TOOLS: list[BaseTool] = [
+    web_search,
+    read_url,
+    knowledge_search,
+    graph_search,
+    write_report,
+]

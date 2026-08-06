@@ -14,7 +14,8 @@ from __future__ import annotations
 
 import argparse
 import tempfile
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from contextvars import copy_context
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -29,7 +30,7 @@ from langsmith.evaluation import evaluate
 
 import paths
 from agent import create_research_agent
-from config import Settings, load_settings, override_output_dir
+from config import Settings, apply_overrides, load_settings, override_output_dir
 from evals.dataset import EXAMPLES, EvalExample
 from evals.evaluators import EVALUATORS, AgentRunResult, ToolCallRecord
 from evals.langsmith_client import build_langsmith_client
@@ -144,7 +145,11 @@ def _read_saved_report(tool_calls: Sequence[ToolCallRecord]) -> str | None:
     return None
 
 
-def _run_isolated(question: str, model: BaseChatModel | None = None) -> AgentRunResult:
+def _run_isolated(
+    question: str,
+    model: BaseChatModel | None = None,
+    overrides: Mapping[str, object] | None = None,
+) -> AgentRunResult:
     """Run one example under its own throwaway output directory.
 
     Concurrent `evaluate()` examples all call `write_report` through the same
@@ -152,12 +157,18 @@ def _run_isolated(question: str, model: BaseChatModel | None = None) -> AgentRun
     serialise the whole experiment. `override_output_dir` plus
     `copy_context().run(...)` gives each call its own directory and its own
     isolated view of the override instead.
+
+    `overrides` is how one candidate configuration of a sweep differs from
+    the next: it is applied to the settings this example runs on, and
+    validated on the way, so an impossible combination fails here rather than
+    after a run.
     """
 
     def _run() -> AgentRunResult:
         with tempfile.TemporaryDirectory(prefix="hl5-eval-") as example_dir:
             with override_output_dir(example_dir):
-                return run_agent_on_example(question, load_settings(), model=model)
+                settings = apply_overrides(load_settings(), overrides or {})
+                return run_agent_on_example(question, settings, model=model)
 
     return copy_context().run(_run)
 
@@ -183,11 +194,46 @@ def evaluate_example(result: AgentRunResult, example: EvalExample) -> ExampleSco
 def run_local_evaluation(
     model: BaseChatModel | None = None,
     dataset: Sequence[EvalExample] = EXAMPLES,
+    overrides: Mapping[str, object] | None = None,
+    max_concurrency: int = 1,
 ) -> list[ExampleScore]:
-    """Run every example and score it, offline, with no LangSmith upload."""
+    """Run every example and score it, offline, with no LangSmith upload.
+
+    Parameters
+    ----------
+    model : BaseChatModel, optional
+        Defaults to a real `ChatOpenAI`. Tests pass a scripted fake.
+    dataset : sequence of EvalExample, optional
+        Defaults to the whole question set.
+    overrides : mapping of str to object, optional
+        Settings this run differs from `.env` by -- one candidate
+        configuration of a sweep.
+    max_concurrency : int, optional
+        Examples in flight at once. `1` keeps the suite deterministic; the
+        sweep uses the same `2` that `evaluate()` runs with, because a third
+        concurrent example would put a second cross-encoder query on a CPU
+        that already takes eight seconds over one.
+
+    Returns
+    -------
+    list of ExampleScore
+        One entry per example, in dataset order whatever the concurrency.
+    """
+    if max_concurrency <= 1:
+        results = [
+            _run_isolated(example.question, model, overrides) for example in dataset
+        ]
+    else:
+        with ThreadPoolExecutor(max_workers=max_concurrency) as pool:
+            results = list(
+                pool.map(
+                    lambda example: _run_isolated(example.question, model, overrides),
+                    dataset,
+                )
+            )
     return [
-        evaluate_example(_run_isolated(example.question, model), example)
-        for example in dataset
+        evaluate_example(result, example)
+        for result, example in zip(results, dataset, strict=True)
     ]
 
 
@@ -298,8 +344,22 @@ def _example_from_ls(example: Any) -> EvalExample:
     )
 
 
-def _target(inputs: dict[str, Any]) -> dict[str, Any]:
-    return _outputs_from_result(_run_isolated(inputs["question"]))
+def _make_target(
+    overrides: Mapping[str, object] | None,
+) -> Callable[[dict[str, Any]], dict[str, Any]]:
+    """Build the function `evaluate()` calls once per dataset example.
+
+    `overrides` is captured rather than read from `Settings` at call time, so
+    an experiment runs the configuration its name claims even when the
+    project's defaults have moved on.
+    """
+
+    def _target(inputs: dict[str, Any]) -> dict[str, Any]:
+        return _outputs_from_result(
+            _run_isolated(inputs["question"], overrides=overrides)
+        )
+
+    return _target
 
 
 def _wrap_evaluator(name: str, fn: Evaluator) -> Callable[[Any, Any], dict[str, Any]]:
@@ -318,21 +378,35 @@ def _wrap_evaluator(name: str, fn: Evaluator) -> Callable[[Any, Any], dict[str, 
     return _evaluate_run
 
 
-def run_remote_evaluation(settings: Settings, max_concurrency: int = 2) -> Any:
+def run_remote_evaluation(
+    settings: Settings,
+    max_concurrency: int = 2,
+    overrides: Mapping[str, object] | None = None,
+    experiment_prefix: str = "research-agent-hl5",
+) -> Any:
     """Run every evaluator through LangSmith `evaluate()`.
 
     Every dataset example gets a full trace in the Experiments UI, next to
     its deterministic scores. Costs real tokens, one agent run per example --
     see the plan's stage-6 STOP before calling this for real.
+
+    Parameters
+    ----------
+    overrides : mapping of str to object, optional
+        Settings this experiment differs from `.env` by. Defaults to none,
+        which measures whatever the project currently ships.
+    experiment_prefix : str, optional
+        Names the experiment in the UI. Give each configuration its own, or
+        two of them become indistinguishable rows.
     """
     client = build_langsmith_client(settings)
     return evaluate(
-        _target,
+        _make_target(overrides),
         data=settings.eval_dataset_name,
         evaluators=[_wrap_evaluator(name, fn) for name, fn in EVALUATORS.items()],
         client=client,
         max_concurrency=max_concurrency,
-        experiment_prefix="research-agent-hl5",
+        experiment_prefix=experiment_prefix,
     )
 
 

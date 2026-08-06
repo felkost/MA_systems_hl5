@@ -170,6 +170,29 @@ Write the report as soon as you have read at least two independent sources
 covering every sub-question. When the tool-call budget is nearly finished,
 write the report immediately with the evidence you already have."""
 
+# The v2 section above states the rule once, in prose. Stage 6 measured what
+# that buys: 9 of 12 runs ended with no report, most of them having spent the
+# whole budget on pages. This version turns the rule into arithmetic the model
+# can check on every turn, and names the second failure the measurement found
+# -- stopping with budget left and nothing written.
+_STOP_CRITERION_V3 = """# Stop criterion
+
+The saved report is the deliverable. A run that ends without `write_report`
+has failed, however good the research behind it was.
+
+Count before every tool call. You have {max_tool_calls} calls in total, and
+the last one belongs to `write_report`. Subtract the calls you have already
+spent: what is left is what you may still spend on searching and reading.
+
+Write the report as soon as either becomes true:
+- you have read at least two independent sources covering every sub-question;
+- one call is left in the budget.
+
+A report written from partial evidence, saying plainly what is missing, is
+worth more than no report. Never end your turn straight after a search or a
+page read: the last thing you do is `write_report`, and your final message
+repeats the path it returned."""
+
 # A closing checklist. These are the rules the model is most likely to drop
 # after reading several long pages, so they are repeated at the end, where the
 # model checks its own answer. Repeating the citation rule here helps;
@@ -184,22 +207,40 @@ _BEFORE_YOU_ANSWER = """# Before you answer - confirm each of these
    your final message repeats that exact path without restating the report.
 5. Reasoning stayed silent: you called tools instead of narrating plans."""
 
-_V2 = "\n\n".join(
-    [
-        _ROLE,
-        _CORE_RULES,
-        _BOUNDARIES,
-        _TOOL_POLICY,
-        _SOURCE_SELECTION,
-        _RESEARCH_PROTOCOL,
-        _OUTPUT_CONTRACT,
-        _EXAMPLE,
-        _STOP_CRITERION,
-        _BEFORE_YOU_ANSWER,
-    ]
-)
+_SHARED_SECTIONS = [
+    _ROLE,
+    _CORE_RULES,
+    _BOUNDARIES,
+    _TOOL_POLICY,
+    _SOURCE_SELECTION,
+    _RESEARCH_PROTOCOL,
+    _OUTPUT_CONTRACT,
+    _EXAMPLE,
+]
 
-SYSTEM_PROMPTS: dict[str, str] = {"v1": _V1, "v2": _V2}
+_V2 = "\n\n".join([*_SHARED_SECTIONS, _STOP_CRITERION, _BEFORE_YOU_ANSWER])
+
+# v3 is v2 with one section replaced, built from the same list rather than
+# copied: a prompt ladder whose rungs drift in a second place stops measuring
+# the change it was built to measure.
+_V3 = "\n\n".join([*_SHARED_SECTIONS, _STOP_CRITERION_V3, _BEFORE_YOU_ANSWER])
+
+SYSTEM_PROMPTS: dict[str, str] = {"v1": _V1, "v2": _V2, "v3": _V3}
+
+# Sent by `middleware.ForcedReportMiddleware` when a run is about to end with
+# no report, and only then. It lives here rather than in the middleware
+# because it is prompt text, and it repeats the output contract because the
+# model reaches this point having spent its attention on pages, not on the
+# section list it was given at the start.
+FORCED_REPORT_INSTRUCTION = """Your research is over - this is the last thing
+you do. Call `write_report` now, using only the evidence already in this
+conversation.
+
+Follow the output contract: a Summary answering the question, findings with
+their `[n](#source-n)` citations, and a `## Sources` section listing only the
+URLs and documents the tools above actually returned. Where the evidence is
+thin, say so under Limitations. A report that names what is missing is worth
+more than no report."""
 
 
 def get_system_prompt(version: str) -> str:

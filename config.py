@@ -5,7 +5,7 @@ Every tunable value lives here. Prompt text lives in `prompts.py`.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Literal
@@ -38,6 +38,24 @@ class Settings(BaseSettings):
     # applies only if the tool-call limit does not stop the run first.
     max_tool_calls: int = Field(default=10, ge=1, le=50)
     recursion_limit: int = Field(default=100, ge=2, le=200)
+
+    # Both shape how a run spends the budget above; see middleware.py. The
+    # cap defaults to 2 because it was measured to: it took the rate of runs
+    # that reach write_report from 0.08 to 0.58 with no other metric worse
+    # (output/20260806-write-report-sweep.md). None disables it. The reserve
+    # reached only 0.33 in the same sweep and cost trajectory accuracy, so it
+    # stays available and off.
+    max_read_url_per_search: int | None = Field(default=2, ge=1, le=10)
+    report_reserve_calls: int = Field(default=0, ge=0, le=10)
+    # The one mechanism here that prescribes a step instead of bounding the
+    # budget: it asks the model once more for the report when a run would end
+    # without one. Costs one model call and raises the enforced tool-call
+    # limit by one, because the deliverable is not another unit of research.
+    # On by default because it was measured to: combined with the cap above it
+    # took the completion rate to 0.83 from the cap's 0.58, with structural
+    # accuracy, trajectory accuracy and report_has_sources all at 1.00
+    # (output/20260806-write-report-sweep-cap-2-plus-forced-report.md).
+    force_report_when_missing: bool = True
 
     output_dir: str = "output"
 
@@ -81,10 +99,14 @@ class Settings(BaseSettings):
     langsmith_project: str = "research-agent-hl5"
     langsmith_workspace_id: str | None = None
 
+    # populate_by_name lets `model_validate` accept field names next to the
+    # two environment aliases, which is what makes `apply_overrides` able to
+    # re-validate a dumped instance instead of bypassing validation.
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
         extra="ignore",
+        populate_by_name=True,
     )
 
     @model_validator(mode="after")
@@ -120,6 +142,21 @@ class Settings(BaseSettings):
             )
         return self
 
+    @model_validator(mode="after")
+    def _reserve_leaves_room_to_research(self) -> Settings:
+        """Reject a reserve that swallows the whole tool-call budget.
+
+        At `report_reserve_calls == max_tool_calls` the model is offered
+        `write_report` and nothing else from its very first turn, so it would
+        have no evidence to report on.
+        """
+        if self.report_reserve_calls >= self.max_tool_calls:
+            raise ValueError(
+                f"report_reserve_calls ({self.report_reserve_calls}) must be "
+                f"smaller than max_tool_calls ({self.max_tool_calls})"
+            )
+        return self
+
 
 _output_dir_override: ContextVar[str | None] = ContextVar(
     "_output_dir_override", default=None
@@ -141,6 +178,39 @@ def override_output_dir(path: str) -> Iterator[None]:
         yield
     finally:
         _output_dir_override.reset(token)
+
+
+def apply_overrides(settings: Settings, overrides: Mapping[str, object]) -> Settings:
+    """Return a copy of `settings` with `overrides` applied and re-validated.
+
+    Parameters
+    ----------
+    settings : Settings
+        The configuration to start from.
+    overrides : mapping of str to object
+        Field names and their replacement values. An empty mapping returns
+        `settings` unchanged.
+
+    Returns
+    -------
+    Settings
+        A new instance; `settings` itself is not modified.
+
+    Raises
+    ------
+    pydantic.ValidationError
+        If the result violates a field constraint or a cross-field rule.
+
+    Notes
+    -----
+    `model_copy(update=...)` would be shorter and skips validation entirely.
+    A measurement sweep sets these values from a table of candidate
+    configurations, so an impossible one -- a reserve larger than the whole
+    budget -- has to be refused before it spends real tokens, not after.
+    """
+    if not overrides:
+        return settings
+    return Settings.model_validate({**settings.model_dump(), **overrides})
 
 
 def load_settings() -> Settings:

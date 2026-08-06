@@ -164,6 +164,7 @@ class GraphIngestStats:
     seconds: float
 
 
+@traceable(run_type="chain", name="ingest_graph")
 def ingest_graph(
     settings: Settings,
     model: BaseChatModel | None = None,

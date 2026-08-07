@@ -45,7 +45,7 @@ TEXT_SUFFIXES = frozenset({".txt", ".md"})
 PDF_SUFFIX = ".pdf"
 
 # Chunks sampled for the schema-vs-free-form relation-name diversity
-# measurement (docs/implementation-plan-hl5.md, stage 8). Small on purpose:
+# measurement. Small on purpose:
 # it doubles the LLM calls for the chunks it covers, and the comparison only
 # needs enough chunks to show whether free extraction actually diverges.
 GRAPH_DIVERSITY_SAMPLE_SIZE = 20

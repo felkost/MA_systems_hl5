@@ -6,9 +6,9 @@ a report: most spent the whole `max_tool_calls` budget on `web_search` and
 measured against each other through `evals/`.
 
 Neither one decides *what* the agent researches or in which order it calls
-its tools -- that stays the model's choice, per `CLAUDE.md`. One caps how
-many pages a single search may spawn; the other keeps the opportunity to
-write a report from being spent on one more page.
+its tools -- that stays the model's choice, which is a standing rule of this
+project. One caps how many pages a single search may spawn; the other keeps
+the opportunity to write a report from being spent on one more page.
 """
 
 from __future__ import annotations
@@ -125,10 +125,10 @@ class ForcedReportMiddleware(AgentMiddleware):
     Notes
     -----
     Unlike the other two middlewares here, this one does prescribe a step
-    rather than only bounding the budget -- `CLAUDE.md`'s rule that the model
-    chooses the sequence is deliberately relaxed for the deliverable, by the
-    author's decision of 2026-08-06. It still writes nothing itself: the
-    content of the report is the model's.
+    rather than only bounding the budget: the project's rule that the model
+    chooses the sequence is deliberately relaxed for the deliverable, and for
+    nothing else. It still writes nothing itself: the content of the report
+    is the model's.
 
     The instruction is appended to the request only, never to the state. A
     `HumanMessage` written into the conversation would also move the run

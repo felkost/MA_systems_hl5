@@ -1,9 +1,9 @@
 """Deterministic evaluators for one agent run against one dataset example.
 
 Every evaluator returns `float | None`: `None` means the metric does not
-apply to this example, never `0`. hl4 measured what folding `None` into `0`
-does to a mean -- 9.00 dropped to 5.31 -- because the number started
-measuring dataset composition instead of the agent (see `insights.md`).
+apply to this example, never `0`. Folding `None` into `0` was measured once
+on a sibling project and dropped a mean from 9.00 to 5.31 -- at which point
+the number described the dataset's composition, not the agent.
 
 Both evaluation layers call these same functions. `run_eval.py --local`
 calls them directly on an `AgentRunResult`; the LangSmith-facing wrappers in
@@ -21,8 +21,8 @@ SEARCH_TOOLS = ("knowledge_search", "web_search", "read_url")
 
 # What a successful `tools.write_report` returns. Duplicated rather than
 # imported: importing `tools` here would pull `retriever.py` and the whole
-# torch import chain into a module that otherwise needs nothing.
-# `tests/test_tools.py` pins the two spellings against each other.
+# torch import chain into a module that otherwise needs nothing. A test
+# asserts the two copies still match.
 REPORT_SAVED_PREFIX = "Report saved to:"
 
 # `tools._format_passages` writes "- [source, page N] text" per passage.

@@ -84,8 +84,8 @@ class Settings(BaseSettings):
     model_cache_dir: str = ".cache/models"
 
     # Below this cross-encoder score the top match is still returned, but
-    # flagged: the plan's own example value. The model's actual score scale
-    # is unverified until the reranker runs for real (see insights.md).
+    # flagged. A starting value, not a calibrated one: the reranker's real
+    # score distribution on this corpus has not been measured.
     rerank_confidence_floor: float = 0.3
     max_knowledge_search_length: int = Field(default=3000, ge=500, le=10000)
 

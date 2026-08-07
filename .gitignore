@@ -45,6 +45,10 @@ logs/
 *.md
 !README.md
 !.github/**/*.md
+# The technical report ships as both PDF and Markdown: GitHub renders the
+# Markdown (mermaid diagrams and all) and the PDF is built from that same
+# file. `report/` itself is not excluded, so this negation is reachable.
+!report/*.md
 
 # output/ holds generated reports. Ignore its contents, then re-include the
 # reports and the placeholder: a stray .txt/.json from a crashed run must not

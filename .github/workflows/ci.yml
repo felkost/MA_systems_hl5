@@ -23,9 +23,9 @@ env:
   LANGSMITH_TRACING: "false"
 
 jobs:
-  # There is no pytest step: tests/ is gitignored by decision, so a CI
-  # checkout contains no tests to collect. The suite is a local gate, run
-  # before every commit -- see CONTRIBUTING.md.
+  # There is no pytest step: the test suite is not part of the published
+  # repository by decision, so a CI checkout has nothing to collect. It runs
+  # locally instead, before every commit.
   lint:
     runs-on: ${{ matrix.os }}
     strategy:

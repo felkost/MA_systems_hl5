@@ -71,6 +71,17 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _json_safe_score(score: Any) -> float | None:
+    """Cast `rerank_score` to a plain `float`.
+
+    `ScoredCrossEncoderReranker` writes the cross-encoder's own numpy/torch
+    `float32`, which `json.dumps` rejects -- and LangChain's callback manager
+    swallows the resulting exception silently, so a real `knowledge_search`
+    call produced no `retrieval.jsonl` row at all rather than a visible error.
+    """
+    return None if score is None else float(score)
+
+
 def _write_json_line(path: Path, record: dict[str, Any]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a", encoding="utf-8") as stream:
@@ -259,7 +270,7 @@ class TelemetryHandler(BaseCallbackHandler):
                     "id": document_id,
                     "rank_before": rank_before,
                     "rank_after": position,
-                    "score": document.metadata.get("rerank_score"),
+                    "score": _json_safe_score(document.metadata.get("rerank_score")),
                 }
             )
 
